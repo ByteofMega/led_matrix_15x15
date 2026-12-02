@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>LED Paint</title>
+<style>
+body{margin:0;font-family:sans-serif;background:#111;color:#eee;text-align:center;-webkit-user-select:none;user-select:none}
+#wrap{max-width:460px;margin:0 auto;padding:10px}
+canvas{width:100%;aspect-ratio:1;touch-action:none;background:#000;border:1px solid #444}
+.row{display:flex;gap:6px;margin:8px 0;align-items:center;justify-content:center;flex-wrap:wrap}
+button,input[type=color],select,input[type=text]{min-height:44px;padding:0 12px;font-size:16px;border-radius:8px;border:1px solid #555;background:#222;color:#eee}
+button.on{background:#2a6;border-color:#2a6}
+input[type=range]{width:100%;height:36px}
+.sw{width:36px;height:36px;min-height:0;border-radius:50%;border:2px solid #666;padding:0}
+label.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;font-size:16px;border:1px solid #555;border-radius:8px;background:#222}
+.panel{border:1px solid #444;border-radius:8px;padding:6px;margin:10px 0}
+#lbi{font-size:15px;margin:6px 0}
+</style></head><body><div id="wrap">
+<h3>LED Paint 15x15</h3>
+<canvas id="c" width="450" height="450"></canvas>
+<div class="row" id="pal"></div>
+<div class="row">
+<input type="color" id="col" value="#ff0000">
+<button class="tb on" data-t="pencil">Карандаш</button>
+<button class="tb" data-t="eraser">Ластик</button>
+<button class="tb" data-t="fill">Заливка</button>
+</div>
+<div class="row"><button id="clr">Очистить</button></div>
+<div class="panel">
+<div>Ориентация матрицы</div>
+<div class="row">
+<label><input type="checkbox" id="snk" checked> Зигзаг (проводка)</label>
+<label><input type="checkbox" id="fv"> Перевернуть по вертикали</label>
+<label><input type="checkbox" id="fh"> Отразить по горизонтали</label>
+</div>
+</div>
+<div class="row">
+<label class="btn">Загрузить картинку<input type="file" id="img" accept="image/*" hidden></label>
+<select id="fit"><option value="contain">Вписать</option><option value="cover">Заполнить</option></select>
+<label><input type="checkbox" id="gam" checked> Гамма</label>
+</div>
+<div id="bl">Яркость: 20%</div>
+<input type="range" id="br" min="0" max="100" value="20">
+<div id="st">Ток (оценка): - мА</div>
+<div class="row"><button id="pwr" style="border-color:#a33">Выключить плату</button></div>
+
+<div class="panel">
+<div>Одиночные игры</div>
+<div class="row">
+<button onclick="startGame('snake')">Змейка</button>
+<button onclick="startGame('pong')">Понг (с ИИ)</button>
+<button onclick="startGame('tennis')">Теннис (у стенки)</button>
+</div>
+<div id="gp" style="display:none">
+<div id="gs">Счёт: 0</div>
+<div class="row"><button onclick="ctrl([-1,0])">&uarr;</button></div>
+<div class="row"><button onclick="ctrl([0,-1])">&larr;</button><button onclick="ctrl([1,0])">&darr;</button><button onclick="ctrl([0,1])">&rarr;</button></div>
+<div class="row"><button onclick="startGame(game.name)">Заново</button><button onclick="stopGame()">Выйти</button></div>
+</div>
+</div>
+
+<div class="panel">
+<div>Игра вдвоём (лобби)</div>
+<div class="row"><input type="text" id="nm" maxlength="12" placeholder="Имя"></div>
+<div id="lbi">Лобби нет</div>
+<div class="row" id="lbb"></div>
+</div>
+</div>
+<script>
+const R=15,C=15,CELL=30;
+let lob=null,me=-1,game=null,saved=null,sp=null;
+let grid=Array.from({length:R},()=>Array.from({length:C},()=>[0,0,0]));
+let tool='pencil',color=[255,0,0],busy=false,dirty=false,down=false,bt=null;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const snk=document.getElementById('snk'),br=document.getElementById('br');
+const fvEl=document.getElementById('fv'),fhEl=document.getElementById('fh');
+const fit=document.getElementById('fit'),gam=document.getElementById('gam');
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const rnd=n=>Math.floor(Math.random()*n);
+
+function lobShow(){return !!lob&&lob.state!=='waiting';}
+function paint(g){
+  for(let r=0;r<R;r++)for(let c=0;c<C;c++){
+    const p=g[r][c];
+    ctx.fillStyle='rgb('+p[0]+','+p[1]+','+p[2]+')';
+    ctx.fillRect(c*CELL,r*CELL,CELL,CELL);
+    ctx.strokeStyle='#333';ctx.strokeRect(c*CELL+.5,r*CELL+.5,CELL,CELL);
+  }
+}
+function draw(){paint(lobShow()?lobPixel(lob):grid);}
+function same(a,b){return a[0]==b[0]&&a[1]==b[1]&&a[2]==b[2];}
+function cellAt(e){
+  const b=cv.getBoundingClientRect();
+  return [Math.floor((e.clientY-b.top)/b.height*R),Math.floor((e.clientX-b.left)/b.width*C)];
+}
+function flood(y,x){
+  const old=grid[y][x];
+  if(same(old,color))return;
+  const st=[[y,x]];
+  while(st.length){
+    const [a,b]=st.pop();
+    if(a<0||a>=R||b<0||b>=C||!same(grid[a][b],old))continue;
+    grid[a][b]=color.slice();
+    st.push([a+1,b],[a-1,b],[a,b+1],[a,b-1]);
+  }
+}
+function apply(y,x){
+  if(game||lobShow())return;
+  if(y<0||y>=R||x<0||x>=C)return;
+  if(tool==='fill'){flood(y,x);}
+  else{
+    const col=tool==='eraser'?[0,0,0]:color;
+    if(same(grid[y][x],col))return;
+    grid[y][x]=col.slice();
+  }
+  draw();dirty=true;flush();
+}
+function frame(){
+  const out=[];
+  for(let y=0;y<R;y++){
+    const r=fvEl.checked?R-1-y:y;
+    let row=grid[r].slice();
+    if(fhEl.checked)row.reverse();
+    if(snk.checked&&y%2===1)row.reverse();
+    for(const p of row)out.push(p);
+  }
+  return out;
+}
+async function post(u,b){
+  const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+  return r.json();
+}
+function status(j){
+  if(!j)return;
+  const el=document.getElementById('st');
+  if(j.busy){el.textContent='Матрица занята игрой вдвоём';return;}
+  if(j.ma!==undefined)el.textContent='Ток (оценка): '+j.ma+' мА';
+}
+async function flush(){
+  if(busy||!dirty)return;
+  if(lobShow()){dirty=false;return;}
+  busy=true;dirty=false;
+  try{status(await post('/api/frame',{pixels:frame(),grid:grid}));}
+  catch(e){document.getElementById('st').textContent='Нет связи с платой';}
+  busy=false;
+  if(dirty)flush();
+}
+function orientChanged(){
+  post('/api/orient',{zig:snk.checked,flipv:fvEl.checked,fliph:fhEl.checked}).catch(()=>{});
+  dirty=true;flush();
+}
+snk.onchange=orientChanged;
+fvEl.onchange=orientChanged;
+fhEl.onchange=orientChanged;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);down=true;apply(...cellAt(e));});
+cv.addEventListener('pointermove',e=>{if(down&&tool!=='fill')apply(...cellAt(e));});
+cv.addEventListener('pointerup',()=>{down=false;});
+cv.addEventListener('pointercancel',()=>{down=false;});
+function hex2rgb(h){return [parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)];}
+document.getElementById('col').addEventListener('input',e=>{color=hex2rgb(e.target.value);});
+const pal=document.getElementById('pal');
+['#ff0000','#ff8800','#ffff00','#00ff00','#00ffff','#0000ff','#ff00ff','#ffffff'].forEach(h=>{
+  const b=document.createElement('button');
+  b.className='sw';b.style.background=h;
+  b.onclick=()=>{color=hex2rgb(h);document.getElementById('col').value=h;};
+  pal.appendChild(b);
+});
+document.querySelectorAll('.tb').forEach(b=>b.onclick=()=>{
+  tool=b.dataset.t;
+  document.querySelectorAll('.tb').forEach(x=>x.classList.toggle('on',x===b));
+});
+document.getElementById('clr').onclick=()=>{
+  if(game||lobShow())return;
+  grid=Array.from({length:R},()=>Array.from({length:C},()=>[0,0,0]));
+  draw();dirty=true;flush();
+};
+br.oninput=()=>{
+  document.getElementById('bl').textContent='Яркость: '+br.value+'%';
+  clearTimeout(bt);
+  bt=setTimeout(async()=>{try{status(await post('/api/brightness',{v:+br.value}));}catch(e){}},40);
+};
+document.getElementById('pwr').onclick=async()=>{
+  if(!confirm('Выключить плату? Включить её снова можно будет только переподключением питания.'))return;
+  try{
+    const j=await post('/api/shutdown',{confirm:'shutdown'});
+    document.getElementById('st').textContent=j.ok?'Плата выключается. Через 20-30 секунд можно отключать питание.':('Ошибка: '+(j.error||'не удалось'));
+  }catch(e){
+    document.getElementById('st').textContent='Плата не ответила (возможно, уже выключается)';
+  }
+};
+
+/* ---- картинки ---- */
+let srcImg=null;
+function loadToGrid(){
+  if(!srcImg||game||lobShow())return;
+  const iw=srcImg.naturalWidth,ih=srcImg.naturalHeight;
+  let sx=0,sy=0,sw=iw,sh=ih,dx=0,dy=0,dw=C,dh=R;
+  if(fit.value==='cover'){
+    const s=Math.min(iw/C,ih/R);
+    sw=C*s;sh=R*s;sx=(iw-sw)/2;sy=(ih-sh)/2;
+  }else{
+    const s=Math.max(iw/C,ih/R);
+    dw=iw/s;dh=ih/s;dx=(C-dw)/2;dy=(R-dh)/2;
+  }
+  const w=Math.max(1,Math.round(sw)),h=Math.max(1,Math.round(sh));
+  let cur=document.createElement('canvas');cur.width=w;cur.height=h;
+  cur.getContext('2d').drawImage(srcImg,sx,sy,sw,sh,0,0,w,h);
+  while(cur.width>2*dw&&cur.height>2*dh){
+    const n=document.createElement('canvas');
+    n.width=Math.ceil(cur.width/2);n.height=Math.ceil(cur.height/2);
+    const q=n.getContext('2d');q.imageSmoothingQuality='high';
+    q.drawImage(cur,0,0,n.width,n.height);cur=n;
+  }
+  const o=document.createElement('canvas');o.width=C;o.height=R;
+  const og=o.getContext('2d');
+  og.fillStyle='#000';og.fillRect(0,0,C,R);
+  og.imageSmoothingQuality='high';
+  og.drawImage(cur,dx,dy,dw,dh);
+  const d=og.getImageData(0,0,C,R).data;
+  for(let r=0;r<R;r++)for(let c=0;c<C;c++){
+    const i=(r*C+c)*4;
+    let p=[d[i],d[i+1],d[i+2]];
+    if(gam.checked)p=p.map(v=>Math.round(255*Math.pow(v/255,2.2)));
+    grid[r][c]=p;
+  }
+  draw();dirty=true;flush();
+}
+document.getElementById('img').onchange=e=>{
+  const f=e.target.files[0];
+  if(!f)return;
+  const im=new Image();
+  im.onload=()=>{srcImg=im;loadToGrid();};
+  im.onerror=()=>alert('Не удалось открыть изображение. Попробуй PNG или JPG.');
+  im.src=URL.createObjectURL(f);
+  e.target.value='';
+};
+fit.onchange=loadToGrid;
+gam.onchange=loadToGrid;
+
+/* ---- одиночные игры ---- */
+function put(y,x,col){if(y>=0&&y<R&&x>=0&&x<C)grid[y][x]=col;}
+function gover(g,win){g.over=true;g.win=!!win;clearTimeout(g.timer);}
+function placeFood(g){
+  const free=[];
+  for(let r=0;r<R;r++)for(let c=0;c<C;c++)
+    if(!g.body.some(s=>s[0]===r&&s[1]===c))free.push([r,c]);
+  if(!free.length){g.food=null;gover(g,true);return;}
+  g.food=free[rnd(free.length)];
+}
+function snakeStep(g){
+  g.dir=g.next;
+  const h=g.body[0],nh=[h[0]+g.dir[0],h[1]+g.dir[1]];
+  if(nh[0]<0||nh[0]>=R||nh[1]<0||nh[1]>=C||g.body.some(s=>s[0]===nh[0]&&s[1]===nh[1])){gover(g,false);return;}
+  g.body.unshift(nh);
+  if(g.food&&nh[0]===g.food[0]&&nh[1]===g.food[1]){
+    g.score++;g.interval=Math.max(70,g.interval-5);placeFood(g);
+  }else g.body.pop();
+}
+function snakePaint(g){
+  if(g.food)put(g.food[0],g.food[1],[255,0,0]);
+  g.body.forEach((s,i)=>put(s[0],s[1],i===0?[0,255,0]:[0,110,0]));
+}
+function resetBall(g,dir){
+  g.bx=7;g.by=3+rnd(9);g.vx=dir;g.vy=rnd(2)?1:-1;g.pause=6;
+  if(g.me>=5)gover(g,true);else if(g.ai>=5)gover(g,false);
+}
+function pongStep(g){
+  if(g.pause>0){g.pause--;return;}
+  g.t++;
+  if(g.t%2===0){
+    const tg=g.by-1;
+    if(g.ay<tg)g.ay++;else if(g.ay>tg)g.ay--;
+    g.ay=clamp(g.ay,0,R-3);
+  }
+  let ny=g.by+g.vy;
+  if(ny<0||ny>=R){g.vy=-g.vy;ny=g.by+g.vy;}
+  let nx=g.bx+g.vx;
+  if(nx<=0){
+    if(ny>=g.py&&ny<=g.py+2){g.vx=1;nx=1;g.vy=ny===g.py?-1:(ny===g.py+2?1:g.vy);}
+    else{g.ai++;resetBall(g,-1);return;}
+  }else if(nx>=C-1){
+    if(ny>=g.ay&&ny<=g.ay+2){g.vx=-1;nx=C-2;g.vy=ny===g.ay?-1:(ny===g.ay+2?1:g.vy);}
+    else{g.me++;resetBall(g,1);return;}
+  }
+  g.bx=nx;g.by=ny;
+}
+function pongPaint(g){
+  for(let i=0;i<3;i++){put(g.py+i,0,[0,200,255]);put(g.ay+i,C-1,[255,0,200]);}
+  put(g.by,g.bx,[255,255,255]);
+}
+function tennisStep(g){
+  let nx=g.bx+g.vx,ny=g.by+g.vy;
+  if(nx<0||nx>=C){g.vx=-g.vx;nx=g.bx+g.vx;}
+  if(ny<0){g.vy=1;ny=g.by+1;}
+  if(ny>=R-1){
+    if(nx>=g.px&&nx<=g.px+2){
+      g.vy=-1;ny=R-2;g.score++;
+      if(nx===g.px)g.vx=-1;else if(nx===g.px+2)g.vx=1;
+      if(g.score%5===0)g.interval=Math.max(70,g.interval-10);
+    }else{gover(g,false);return;}
+  }
+  g.bx=nx;g.by=ny;
+}
+function tennisPaint(g){
+  for(let i=0;i<3;i++)put(R-1,g.px+i,[0,200,255]);
+  put(g.by,g.bx,[255,255,255]);
+}
+function newGame(name){
+  const g={name:name,over:false,win:false,score:0,interval:150,timer:null};
+  if(name==='snake'){
+    g.body=[[7,5],[7,4],[7,3]];g.dir=[0,1];g.next=[0,1];
+    placeFood(g);g.step=snakeStep;g.paint=snakePaint;
+  }else if(name==='pong'){
+    g.py=6;g.ay=6;g.me=0;g.ai=0;g.t=0;g.interval=130;
+    resetBall(g,1);g.step=pongStep;g.paint=pongPaint;
+  }else{
+    g.px=6;g.bx=7;g.by=3;g.vx=rnd(2)?1:-1;g.vy=1;g.interval=160;
+    g.step=tennisStep;g.paint=tennisPaint;
+  }
+  return g;
+}
+function scoreText(g){
+  let t;
+  if(g.name==='pong')t='Ты '+g.me+' : '+g.ai+' ИИ';
+  else if(g.name==='snake')t='Счёт: '+g.score;
+  else t='Отбито: '+g.score;
+  if(g.over)t+=g.win?' - победа!':' - игра окончена';
+  return t;
+}
+function grender(){
+  for(let r=0;r<R;r++)for(let c=0;c<C;c++)grid[r][c]=[0,0,0];
+  if(game.over){
+    if(game.win){
+      for(let i=0;i<R;i++){put(0,i,[0,255,0]);put(R-1,i,[0,255,0]);put(i,0,[0,255,0]);put(i,C-1,[0,255,0]);}
+    }else{
+      for(let i=0;i<R;i++){put(i,i,[255,0,0]);put(i,C-1-i,[255,0,0]);}
+    }
+  }else game.paint(game);
+  document.getElementById('gs').textContent=scoreText(game);
+  draw();dirty=true;flush();
+}
+function loop(){
+  if(!game||game.over)return;
+  game.step(game);
+  grender();
+  if(!game.over)game.timer=setTimeout(loop,game.interval);
+}
+function startGame(name){
+  if(lobShow())return;
+  if(game)clearTimeout(game.timer);
+  else saved=grid.map(r=>r.map(p=>p.slice()));
+  game=newGame(name);
+  document.getElementById('gp').style.display='block';
+  grender();
+  if(!game.over)game.timer=setTimeout(loop,game.interval);
+}
+function stopGame(){
+  if(game)clearTimeout(game.timer);
+  game=null;
+  if(saved){grid=saved;saved=null;}
+  document.getElementById('gp').style.display='none';
+  draw();dirty=true;flush();
+}
+function ctrl(d){
+  if(!game||game.over)return;
+  if(game.name==='snake'){
+    if(d[0]===-game.dir[0]&&d[1]===-game.dir[1])return;
+    game.next=d;
+  }else{
+    if(game.name==='pong')game.py=clamp(game.py+d[0],0,R-3);
+    else game.px=clamp(game.px+d[1],0,C-3);
+    grender();
+  }
+}
+function dragTo(e){
+  if(!game||game.over||game.name==='snake')return;
+  const p=cellAt(e);
+  if(game.name==='pong')game.py=clamp(p[0]-1,0,R-3);
+  else game.px=clamp(p[1]-1,0,C-3);
+  grender();
+}
+cv.addEventListener('pointerdown',e=>{sp=[e.clientX,e.clientY];dragTo(e);});
+cv.addEventListener('pointermove',e=>{
+  if(!game||game.over)return;
+  if(game.name==='snake'){
+    if(!sp)return;
+    const dx=e.clientX-sp[0],dy=e.clientY-sp[1];
+    if(Math.hypot(dx,dy)>25){
+      ctrl(Math.abs(dx)>Math.abs(dy)?[0,Math.sign(dx)]:[Math.sign(dy),0]);
+      sp=[e.clientX,e.clientY];
+    }
+  }else if(sp)dragTo(e);
+});
+cv.addEventListener('pointerup',()=>{sp=null;});
+document.addEventListener('keydown',e=>{
+  const m={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]}[e.key];
+  if(m&&game){ctrl(m);e.preventDefault();}
+});
+
+/* ---- лобби на двоих ---- */
+let pid=localStorage.getItem('pid');
+if(!pid){pid=Math.random().toString(36).slice(2)+Date.now().toString(36);localStorage.setItem('pid',pid);}
+const nameEl=document.getElementById('nm');
+nameEl.value=localStorage.getItem('name')||'Игрок';
+nameEl.onchange=()=>localStorage.setItem('name',nameEl.value);
+async function lpost(action,extra){
+  localStorage.setItem('name',nameEl.value);
+  const body=Object.assign({pid:pid,name:nameEl.value,action:action},extra||{});
+  return post('/api/lobby',body);
+}
+function lobPixel(L){
+  const g=Array.from({length:R},()=>Array.from({length:C},()=>[0,0,0]));
+  const lp=(u,v,col)=>{
+    if(u<0||u>=15||v<0||v>=15)return;
+    const y=L.game==='pong'?v:14-u,x=L.game==='pong'?u:v;
+    g[y][x]=col;
+  };
+  if(L.state==='over'){
+    const col=L.winner===0?[0,200,255]:[255,0,200];
+    for(let i=0;i<15;i++){lp(0,i,col);lp(14,i,col);lp(i,0,col);lp(i,14,col);}
+  }else{
+    L.players.forEach((p,i)=>{
+      for(let k=0;k<3;k++)lp(i===0?0:14,p.pos+k,i===0?[0,200,255]:[255,0,200]);
+    });
+    lp(L.ball[0],L.ball[1],[255,255,255]);
+  }
+  return g;
+}
+function updateLobbyUI(){
+  const info=document.getElementById('lbi'),b=document.getElementById('lbb');
+  b.innerHTML='';
+  const add=(t,f)=>{const x=document.createElement('button');x.textContent=t;x.onclick=f;b.appendChild(x);};
+  if(!lob){
+    info.textContent='Лобби нет';
+    add('Создать: Понг',()=>lobAct('create',{game:'pong'}));
+    add('Создать: Теннис',()=>lobAct('create',{game:'tennis'}));
+    return;
+  }
+  const gname=lob.game==='pong'?'Понг':'Теннис';
+  const names=lob.players.map((p,i)=>p.name+(i===me?' (ты, ':' (')+(i===0?'голубой':'розовый')+')'+(p.ready?' ✓':'')).join(' vs ');
+  let t=gname+': '+names+(lob.players.length<2?' - ждём второго игрока':'');
+  if(lob.state==='countdown')t+=' | старт через '+lob.cd;
+  if(lob.state==='playing')t+=' | счёт '+lob.score[0]+' : '+lob.score[1];
+  if(lob.state==='over')t+=' | итог '+lob.score[0]+' : '+lob.score[1];
+  if(lob.state==='waiting'&&lob.last)t+=' | '+lob.last;
+  info.textContent=t;
+  if(me>=0){
+    if(lob.state==='waiting'&&lob.players.length===2)add(lob.players[me].ready?'Не готов':'Готов',()=>lobAct('ready'));
+    add('Выйти из лобби',()=>lobAct('leave'));
+  }else if(lob.state==='waiting'&&lob.players.length<2){
+    add('Войти',()=>lobAct('join'));
+  }
+}
+function applyState(s){
+  snk.checked=!!s.zig;fvEl.checked=!!s.flipv;fhEl.checked=!!s.fliph;
+  br.value=s.brightness;
+  document.getElementById('bl').textContent='Яркость: '+s.brightness+'%';
+  status(s);
+}
+function resync(){
+  fetch('/api/state').then(r=>r.json()).then(s=>{if(s.grid)grid=s.grid;applyState(s);draw();}).catch(()=>draw());
+}
+function applyLobby(j){
+  const was=lobShow();
+  me=j.me;lob=j.lobby;
+  updateLobbyUI();
+  if(lobShow()){
+    if(game)stopGame();
+    draw();
+  }else if(was)resync();
+}
+async function lobAct(action,extra){
+  try{applyLobby(await lpost(action,extra));}catch(e){}
+}
+async function lobbyLoop(){
+  try{applyLobby(await lpost('poll'));}catch(e){}
+  setTimeout(lobbyLoop,me>=0?120:1500);
+}
+let mvBusy=false,mvTarget=null,lpDown=false;
+async function sendMove(p){
+  mvTarget=p;
+  if(mvBusy)return;
+  mvBusy=true;
+  while(mvTarget!==null){
+    const t=mvTarget;mvTarget=null;
+    try{applyLobby(await lpost('move',{p:t}));}catch(e){}
+  }
+  mvBusy=false;
+}
+function lobMove(e){
+  if(me<0||!lob||lob.state==='waiting'||lob.state==='over')return;
+  const p=cellAt(e);
+  sendMove(clamp((lob.game==='pong'?p[0]:p[1])-1,0,12));
+}
+cv.addEventListener('pointerdown',e=>{lpDown=true;lobMove(e);});
+cv.addEventListener('pointermove',e=>{if(lpDown)lobMove(e);});
+cv.addEventListener('pointerup',()=>{lpDown=false;});
+cv.addEventListener('pointercancel',()=>{lpDown=false;});
+
+fetch('/api/state').then(r=>r.json()).then(s=>{
+  if(s.grid)grid=s.grid;
+  applyState(s);draw();
+}).catch(()=>draw());
+updateLobbyUI();
+draw();
+lobbyLoop();
+</script></body></html>
